@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -62,39 +63,34 @@ func TestCache(t *testing.T) {
 }
 
 func TestCache_SingleFlight(t *testing.T) {
-	var callCount int32
+	synctest.Test(t, func(t *testing.T) {
+		var callCount atomic.Int32
+		release := make(chan struct{})
+		cache := NewCache(Options[string]{
+			Name:            "test_sf",
+			RefreshInterval: time.Hour,
+			RefreshFunc: func(context.Context, string, time.Time) (string, time.Time, bool, error) {
+				callCount.Add(1)
+				<-release
+				return "data", time.Now(), true, nil
+			},
+		})
+		defer cache.Stop()
 
-	refreshFunc := func(ctx context.Context, current string, lastUpdate time.Time) (string, time.Time, bool, error) {
-		atomic.AddInt32(&callCount, 1)
-		time.Sleep(100 * time.Millisecond) // Simulate slow load
+		const callers = 5
+		done := make(chan error, callers)
+		for range callers {
+			go func() { done <- cache.Load(context.Background(), true) }()
+		}
 
-		return "data", time.Now(), true, nil
-	}
-
-	cache := NewCache(Options[string]{
-		Name:            "test_sf",
-		RefreshFunc:     refreshFunc,
-		RefreshInterval: time.Hour,
+		// Wait for every caller to join the same in-flight refresh.
+		synctest.Wait()
+		close(release)
+		for range callers {
+			require.NoError(t, <-done)
+		}
+		require.Equal(t, int32(1), callCount.Load())
 	})
-	defer cache.Stop()
-
-	// Concurrent loads
-	done := make(chan bool)
-
-	for range 5 {
-		go func() {
-			_ = cache.Load(context.Background(), true)
-
-			done <- true
-		}()
-	}
-
-	for range 5 {
-		<-done
-	}
-
-	// Should only be called once due to SingleFlight
-	assert.Equal(t, int32(1), atomic.LoadInt32(&callCount))
 }
 
 func TestCache_ForceLoadNotDeduplicatedWithNonForce(t *testing.T) {
