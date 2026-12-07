@@ -59,7 +59,7 @@ const editorExports = [
 
 // The dialog's production JSX with its imports stripped; everything imported
 // is provided by the stubs below.
-const dialogSource = read('features/channels/components/channels-availability-dialog.tsx').replace(/^import[\s\S]*?;\n/gm, '');
+const dialogSource = read('features/channels/components/channels-availability-dialog.tsx').replace(/^import[\s\S]*?;\r?\n/gm, '');
 
 const moduleSource = [
   'const { useState, useCallback, useEffect } = React;',

@@ -41,7 +41,7 @@ func NewChatCompletionOrchestrator(
 ) *ChatCompletionOrchestrator {
 	responsesStore := newResponsesSessionStore(requestService.LoadCompletedResponsesSession)
 	responsesStore.known = requestService.HasCompletedResponsesOrigin
-	rateLimitTracker := NewChannelRequestTracker()
+	rateLimitTracker := channelLimiterManager.requestTracker
 
 	channelService.SetChannelLimiterForgetter(channelLimiterManager)
 
@@ -354,7 +354,11 @@ func (processor *ChatCompletionOrchestrator) Process(ctx context.Context, reques
 		// so persistence and execution observe the same provider request.
 		verifyResponsesAttempt(outbound),
 		finalizeTransportRequest(outbound),
-
+	)
+	if link, ok := ctx.Value(guardianLinkageKey{}).(guardianLinkage); ok {
+		middlewares = append(middlewares, &guardianLinkageMiddleware{link: link, outbound: outbound})
+	}
+	middlewares = append(middlewares,
 		// Unified performance tracking middleware.
 		withoutResponsesRecoveryPenalty(withPerformanceRecording(outbound)),
 

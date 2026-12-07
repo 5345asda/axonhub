@@ -107,6 +107,7 @@ type ChannelEndpoint {
   baseURL: String
   transport: String
   resourceID: String
+  handshakeTimeoutMs: Int
 }
 
 input ChannelEndpointInput {
@@ -115,6 +116,7 @@ input ChannelEndpointInput {
   baseURL: String
   transport: String
   resourceID: String
+  handshakeTimeoutMs: Int
 }
 
 input SaveChannelEndpointsInput {
@@ -200,7 +202,26 @@ input ChannelProviderQuotaSettingsInput {
   ollama: OllamaQuotaSettingsInput
 }
 
+type ChannelRealtimeConfig {
+  enabled: Boolean!
+  protocol: String!
+  baseURL: String!
+  path: String!
+  handshakeTimeoutMs: Int
+  clientEventsPerSecond: Int
+}
+
+input ChannelRealtimeConfigInput {
+  enabled: Boolean!
+  protocol: String!
+  baseURL: String!
+  path: String!
+  handshakeTimeoutMs: Int
+  clientEventsPerSecond: Int
+}
+
 type ChannelSettings {
+  realtime: ChannelRealtimeConfig
   extraModelPrefix: String
   modelMappings: [ModelMapping!]
   autoTrimedModelPrefixes: [String!]
@@ -214,6 +235,7 @@ type ChannelSettings {
   passThroughUserAgent: Boolean
   passThroughBody: Boolean
   syncModelPrices: Boolean
+  preferResponsesWebSocket: Boolean
   rateLimit: ChannelRateLimit
   retryableStatusCodes: [Int!]
   retryableErrorPatterns: [RetryableErrorPattern!]
@@ -326,6 +348,7 @@ input ModelMappingInput {
 }
 
 input ChannelSettingsInput {
+  realtime: ChannelRealtimeConfigInput
   extraModelPrefix: String
   modelMappings: [ModelMappingInput!]
   autoTrimedModelPrefixes: [String!]
@@ -339,6 +362,7 @@ input ChannelSettingsInput {
   passThroughUserAgent: Boolean
   passThroughBody: Boolean
   syncModelPrices: Boolean
+  preferResponsesWebSocket: Boolean
   rateLimit: ChannelRateLimitInput
   retryableStatusCodes: [Int!]
   retryableErrorPatterns: [RetryableErrorPatternInput!]
@@ -356,6 +380,7 @@ input ChannelSettingsInput {
 # values; nested objects replace the stored value as a whole. Use this
 # instead of updateChannel's settings input when only some settings change.
 input UpdateChannelSettingsInput {
+  realtime: ChannelRealtimeConfigInput
   extraModelPrefix: String
   modelMappings: [ModelMappingInput!]
   autoTrimedModelPrefixes: [String!]
@@ -369,6 +394,7 @@ input UpdateChannelSettingsInput {
   passThroughUserAgent: Boolean
   passThroughBody: Boolean
   syncModelPrices: Boolean
+  preferResponsesWebSocket: Boolean
   rateLimit: ChannelRateLimitInput
   retryableStatusCodes: [Int!]
   retryableErrorPatterns: [RetryableErrorPatternInput!]
@@ -396,9 +422,11 @@ type ChannelRateLimit {
 }
 
 type ChannelCredentials {
+  isOAuth: Boolean!
   apiKey: String
   apiKeys: [String!]
   vertexApiKeys: [VertexAPIKey!]
+  vertexServiceAccounts: [GCPCredential!]
   gcp: GCPCredential
   oauth: OAuthCredentials
 }
@@ -432,6 +460,7 @@ type VertexAPIKey {
 }
 
 type GCPCredential {
+  credentialRef: String!
   region: String!
   projectID: String!
   jsonData: String!
@@ -441,6 +470,7 @@ input ChannelCredentialsInput {
   apiKey: String
   apiKeys: [String!]
   vertexApiKeys: [VertexAPIKeyInput!]
+  vertexServiceAccounts: [GCPCredentialInput!]
   gcp: GCPCredentialInput
   oauth: OAuthCredentialsInput
   managementApiKey: String
@@ -739,6 +769,7 @@ type APIKeyProfileQuotaUsage {
 }
 
 input FetchModelsInput {
+  proxy: ProxyConfigInput
   channelType: String!
   baseURL: String!
   apiKey: String
@@ -751,8 +782,15 @@ type FetchModelsPayload {
   models: [ModelIdentify!]!
   error: String
   fallback: Boolean!
+  fallbackReason: ModelCatalogFallbackReason
   codexCatalogVersion: CodexCatalogVersion
   codexCatalogSkippedReason: String
+}
+
+enum ModelCatalogFallbackReason {
+  NO_CREDENTIALS
+  AUTHORIZATION
+  UNAVAILABLE
 }
 
 type CodexCatalogVersion {
@@ -1205,6 +1243,43 @@ input QueryChannelInput {
   model: String
 }
 
+input QueryRequestInput {
+  """
+  Returns the elements in the list that come after the specified cursor.
+  """
+  after: Cursor
+
+  """
+  Returns the first _n_ elements from the list.
+  """
+  first: Int
+
+  """
+  Returns the elements in the list that come before the specified cursor.
+  """
+  before: Cursor
+
+  """
+  Returns the last _n_ elements from the list.
+  """
+  last: Int
+
+  """
+  Ordering options for Requests returned from the connection.
+  """
+  orderBy: RequestOrder
+
+  """
+  Filtering options for Requests returned from the connection.
+  """
+  where: RequestWhereInput
+
+  """
+  Filter requests by whether they have retries (more than one execution attempt).
+  """
+  hasRetries: Boolean
+}
+
 input CountChannelsByTypeInput {
   """
   Filtering options for Channels returned from the connection.
@@ -1221,6 +1296,11 @@ extend type Query {
   hasTag: String
   """
   queryChannels(input: QueryChannelInput!): ChannelConnection!
+
+  """
+  Query requests with extra options such as retry filtering.
+  """
+  queryRequests(input: QueryRequestInput!): RequestConnection!
 
   """
   Returns quota usage for profiles that have quota enabled for an API key.

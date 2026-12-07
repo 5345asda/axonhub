@@ -48,6 +48,8 @@ type ChatRequest struct {
 	Stream   *bool                  `json:"stream,omitempty"`
 	Options  *Options               `json:"options,omitempty"`
 	Tools    []ollamaToolDefinition `json:"tools,omitempty"`
+	// Format is either the string "json" or a JSON schema object.
+	Format json.RawMessage `json:"format,omitempty"`
 }
 
 type ChatMessage struct {
@@ -86,6 +88,10 @@ type Options struct {
 	NumCtx      *int     `json:"num_ctx,omitempty"`
 	NumPredict  *int     `json:"num_predict,omitempty"`
 	Stop        []string `json:"stop,omitempty"`
+
+	Seed             *int     `json:"seed,omitempty"`
+	FrequencyPenalty *float64 `json:"frequency_penalty,omitempty"`
+	PresencePenalty  *float64 `json:"presence_penalty,omitempty"`
 }
 
 type ChatResponse struct {
@@ -186,6 +192,7 @@ func (t *OutboundTransformer) TransformRequest(ctx context.Context, llmReq *llm.
 	}
 
 	ollamaReq.Options = t.buildOptions(llmReq)
+	ollamaReq.Format = buildFormat(llmReq.ResponseFormat)
 
 	body, err := json.Marshal(ollamaReq)
 	if err != nil {
@@ -304,12 +311,42 @@ func (t *OutboundTransformer) buildOptions(llmReq *llm.Request) *Options {
 		opts.TopP = llmReq.TopP
 	}
 
-	if llmReq.MaxTokens != nil {
+	if llmReq.Seed != nil {
 		if opts == nil {
 			opts = &Options{}
 		}
 
-		numPredict := int(*llmReq.MaxTokens)
+		seed := int(*llmReq.Seed)
+		opts.Seed = &seed
+	}
+
+	if llmReq.FrequencyPenalty != nil {
+		if opts == nil {
+			opts = &Options{}
+		}
+
+		opts.FrequencyPenalty = llmReq.FrequencyPenalty
+	}
+
+	if llmReq.PresencePenalty != nil {
+		if opts == nil {
+			opts = &Options{}
+		}
+
+		opts.PresencePenalty = llmReq.PresencePenalty
+	}
+
+	maxTokens := llmReq.MaxTokens
+	if maxTokens == nil {
+		maxTokens = llmReq.MaxCompletionTokens
+	}
+
+	if maxTokens != nil {
+		if opts == nil {
+			opts = &Options{}
+		}
+
+		numPredict := int(*maxTokens)
 		opts.NumPredict = &numPredict
 	}
 
@@ -331,6 +368,29 @@ func (t *OutboundTransformer) buildOptions(llmReq *llm.Request) *Options {
 	}
 
 	return opts
+}
+
+func buildFormat(rf *llm.ResponseFormat) json.RawMessage {
+	if rf == nil {
+		return nil
+	}
+
+	switch rf.Type {
+	case "json_object":
+		return json.RawMessage(`"json"`)
+	case "json_schema":
+		var wrapper struct {
+			Schema json.RawMessage `json:"schema"`
+		}
+		if len(rf.JSONSchema) > 0 && json.Unmarshal(rf.JSONSchema, &wrapper) == nil && len(wrapper.Schema) > 0 && string(wrapper.Schema) != "null" {
+			return wrapper.Schema
+		}
+
+		// No usable schema: still ask for JSON rather than free text.
+		return json.RawMessage(`"json"`)
+	default:
+		return nil
+	}
 }
 
 func decodeChatResponse(data []byte) (*ChatResponse, error) {
@@ -500,21 +560,24 @@ func (t *OutboundTransformer) transformStreamChunk(_ context.Context, event *htt
 					ToolCalls:        toolCalls,
 				},
 				FinishReason: func() *string {
-					if len(toolCalls) > 0 {
+					if !ollamaResp.Done {
+						return nil
+					}
+
+					// Ollama reports done_reason "stop" even when the stream carried
+					// tool calls (possibly in an earlier chunk), so use the counter.
+					if *toolCallOffset > 0 {
 						reason := "tool_calls"
 						return &reason
 					}
 
-					if ollamaResp.Done && ollamaResp.DoneReason != "" {
+					if ollamaResp.DoneReason != "" {
 						return &ollamaResp.DoneReason
 					}
 
-					if ollamaResp.Done {
-						reason := "stop"
-						return &reason
-					}
+					reason := "stop"
 
-					return nil
+					return &reason
 				}(),
 			},
 		},
