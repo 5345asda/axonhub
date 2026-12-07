@@ -7,14 +7,13 @@
 //
 // 注意事项:
 //
-//	使用共享 Ent 事务隔离 SQLite 写锁差异，通过保存钩子和 synctest 固定并发顺序。
+//	使用共享 Ent 事务隔离 SQLite 写锁差异，通过保存钩子固定并发顺序。
 package biz
 
 import (
 	"context"
 	"fmt"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -52,7 +51,8 @@ func TestChannelService_UpdateVertexCredentialsPreservesConcurrentDisable(t *tes
 			credentials.VertexServiceAccounts = []objects.GCPCredential{account}
 			credentials.VertexServiceAccounts[0].Region = "us-central1"
 
-			var prepared, releaseSave chan struct{}
+			prepared := make(chan struct{})
+			releaseSave := make(chan struct{})
 			client.Channel.Use(func(next ent.Mutator) ent.Mutator {
 				return ent.MutateFunc(func(ctx context.Context, mutation ent.Mutation) (ent.Value, error) {
 					if _, savingCredentials := mutation.Field(channel.FieldCredentials); savingCredentials {
@@ -68,40 +68,44 @@ func TestChannelService_UpdateVertexCredentialsPreservesConcurrentDisable(t *tes
 			tx, err := client.Tx(ctx)
 			require.NoError(t, err)
 			txCtx := ent.NewContext(ent.NewTxContext(ctx, tx), tx.Client())
-			synctest.Test(t, func(t *testing.T) {
-				prepared = make(chan struct{})
-				releaseSave = make(chan struct{})
-				updateDone := make(chan error, 1)
-				disableDone := make(chan error, 1)
-				run := func(action func() error, done chan<- error) {
-					defer func() {
-						if recovered := recover(); recovered != nil {
-							done <- fmt.Errorf("concurrent operation panicked: %v", recovered)
-						}
-					}()
-					done <- action()
-				}
-				go run(func() error {
-					_, err := svc.UpdateChannel(txCtx, stored.ID, &ent.UpdateChannelInput{Credentials: &credentials})
-					return err
-				}, updateDone)
-				<-prepared
-				serialized := !svc.apiKeyOpsLock.TryLock()
-				if !serialized {
-					svc.apiKeyOpsLock.Unlock()
-				}
-				go run(func() error {
-					return svc.DisableAPIKey(txCtx, stored.ID, account.CredentialRef(), 401, "concurrent failure")
-				}, disableDone)
-				// Mutex waits are not durable synctest blocking. Drain the disable
-				// only when the paused update does not already own serialization.
-				if !serialized {
-					synctest.Wait()
-				}
-				close(releaseSave)
-				require.NoError(t, <-updateDone)
-				require.NoError(t, <-disableDone)
-			})
+			updateDone := make(chan error, 1)
+			disableDone := make(chan error, 1)
+			run := func(action func() error, done chan<- error) {
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						done <- fmt.Errorf("concurrent operation panicked: %v", recovered)
+					}
+				}()
+				done <- action()
+			}
+			go run(func() error {
+				_, err := svc.UpdateChannel(txCtx, stored.ID, &ent.UpdateChannelInput{Credentials: &credentials})
+				return err
+			}, updateDone)
+			select {
+			case <-prepared:
+			case err := <-updateDone:
+				t.Fatalf("credential update finished before reaching its save hook: %v", err)
+			}
+			serialized := !svc.apiKeyOpsLock.TryLock()
+			if !serialized {
+				svc.apiKeyOpsLock.Unlock()
+			}
+			go run(func() error {
+				return svc.DisableAPIKey(txCtx, stored.ID, account.CredentialRef(), 401, "concurrent failure")
+			}, disableDone)
+			var disableErr error
+			// Without the lock, force the disable to land before the stale save.
+			// When serialized, the disable can only finish after releasing the save.
+			if !serialized {
+				disableErr = <-disableDone
+			}
+			close(releaseSave)
+			require.NoError(t, <-updateDone)
+			if serialized {
+				disableErr = <-disableDone
+			}
+			require.NoError(t, disableErr)
 			require.NoError(t, tx.Commit())
 
 			persisted, err := client.Channel.Get(ctx, stored.ID)
