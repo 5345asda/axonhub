@@ -67,6 +67,7 @@ func TestChannelService_UpdateVertexCredentialsPreservesConcurrentDisable(t *tes
 			// SQLite's cross-transaction SQLITE_BUSY masking the lost-update bug.
 			tx, err := client.Tx(ctx)
 			require.NoError(t, err)
+			defer func() { _ = tx.Rollback() }()
 			txCtx := ent.NewContext(ent.NewTxContext(ctx, tx), tx.Client())
 			updateDone := make(chan error, 1)
 			disableDone := make(chan error, 1)
