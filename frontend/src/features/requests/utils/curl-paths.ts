@@ -19,6 +19,7 @@ const API_FORMAT_PATHS: Record<string, string> = {
   'minimax/t2a_v2': '/v1/t2a_v2',
   'anthropic/messages': '/v1/messages',
   'gemini/contents': '/v1beta/models/{model}:generateContent',
+  'gemini/interactions': '/v1beta/interactions',
   'aisdk/text': '/api/chat',
   'aisdk/datastream': '/api/datastream',
   'jina/rerank': '/v1/rerank',
