@@ -66,7 +66,7 @@ func (s *CandidateSelector) Select(ctx context.Context, req CandidateRequest) ([
 func (s *CandidateSelector) collectCandidates(ctx context.Context, protocol objects.NativeVoiceProtocol, req CandidateRequest) []*Candidate {
 	var candidates []*Candidate
 	for _, ch := range s.channels() {
-		if ch == nil || ch.Channel == nil || !nativeVoiceProfileAllows(ctx, ch, req.Model, req.OpaqueModel) {
+		if ch == nil || ch.Channel == nil || ch.RoutingPaused || !nativeVoiceProfileAllows(ctx, ch, req.Model, req.OpaqueModel) {
 			continue
 		}
 

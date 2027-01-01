@@ -35,6 +35,26 @@ func TestCandidateSelectorUsesExistingChannelEndpointForMiniMaxT2A(t *testing.T)
 	require.Equal(t, "/v1/t2a_v2", candidates[0].Endpoint.Path)
 }
 
+func TestCandidateSelectorSkipsPausedChannelsUntilResumed(t *testing.T) {
+	endpoints := []objects.ChannelEndpoint{nativeEndpoint(t, objects.NativeVoiceAPIFormatMiniMaxT2A, "")}
+	paused := nativeCandidateChannel(1, []string{"speech-2.8-hd"}, endpoints, nil)
+	active := nativeCandidateChannel(2, []string{"speech-2.8-hd"}, endpoints, nil)
+	selector := NewCandidateSelector(nativeChannelProvider(paused, active), nil)
+	req := CandidateRequest{APIFormat: objects.NativeVoiceAPIFormatMiniMaxT2A, Model: "speech-2.8-hd"}
+
+	paused.RoutingPaused = true
+	candidates, err := selector.Select(context.Background(), req)
+	require.NoError(t, err)
+	require.Len(t, candidates, 1)
+	require.Same(t, active, candidates[0].Channel)
+
+	paused.RoutingPaused = false
+	candidates, err = selector.Select(context.Background(), req)
+	require.NoError(t, err)
+	require.Len(t, candidates, 2)
+	require.Same(t, paused, candidates[0].Channel)
+}
+
 func TestCandidateSelectorRestrictsCandidatesToActiveProfileAndProtocol(t *testing.T) {
 	allowed := nativeCandidateChannel(1, []string{"speech-2.8-hd"}, []objects.ChannelEndpoint{
 		nativeEndpoint(t, objects.NativeVoiceAPIFormatMiniMaxT2A, ""),
